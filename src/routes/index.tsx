@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowDownUp, ArrowRight, Check, Clock3, ExternalLink, Globe2, Info, Landmark, RefreshCw, ShieldCheck, Wallet } from 'lucide-react'
 
 export const Route = createFileRoute('/')({ component: Home })
-type Rate = { value?: number; checked?: Date; date?: string; error?: boolean; source?: string }
+type Rate = { value?: number; checked?: Date; date?: string; error?: boolean; source?: string; official?: boolean }
 type Rates = Record<string, Rate>
 const initialRates: Rates = { EUR: {}, USD: {}, USDT: {} }
 const format = (value: number) => value.toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -26,24 +26,31 @@ function valid(value: unknown): number {
   if (!Number.isFinite(number) || number <= 0) throw new Error('Tasa no válida')
   return number
 }
+// El dólar y el euro salen de la misma página del BCV: se comparte una sola consulta por actualización.
+let bcvRequest: { at: number; promise: Promise<{ success?: boolean; usd?: number; eur?: number; date?: string }> } | undefined
+function getBcv() {
+  if (!bcvRequest || Date.now() - bcvRequest.at > 5000) bcvRequest = { at: Date.now(), promise: getJson('/api/bcv') }
+  return bcvRequest.promise
+}
 async function fetchRate(currency: string): Promise<Rate> {
   if (currency === 'USDT') {
     const data = await getJson('https://usdt-venezuela.elv77.workers.dev/')
     if (!data.success) throw new Error('Fuente no disponible')
     return { value: valid(data.precio), checked: new Date(), source: 'Binance P2P · vía Worker' }
   }
-  if (currency === 'USD') {
+  if (currency === 'USD' || currency === 'EUR') {
     try {
-      const data = await getJson('https://api.exchangerate.host/latest?base=USD&symbols=VES')
-      return { value: valid(data.rates?.VES), checked: new Date(), date: data.date, source: 'exchangerate.host' }
-    } catch { /* La fuente alternativa no requiere clave de acceso. */ }
+      const data = await getBcv()
+      if (!data.success) throw new Error('BCV no disponible')
+      return { value: valid(currency === 'USD' ? data.usd : data.eur), checked: new Date(), date: data.date ? new Date(data.date).toLocaleDateString('es-VE', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'America/Caracas' }) : undefined, source: 'Banco Central de Venezuela (bcv.org.ve)', official: true }
+    } catch { /* Si el BCV no responde, se usa una referencia internacional identificada como tal. */ }
   }
   const data = await getJson(`https://open.er-api.com/v6/latest/${currency}`)
   return { value: valid(data.rates?.VES), checked: new Date(), date: data.time_last_update_utc, source: 'ExchangeRate-API' }
 }
 const currencies = [
-  { code: 'EUR', name: 'Tasa euro', label: 'EURO / BOLÍVAR', symbol: '€', description: 'Referencia internacional', className: 'euro' },
-  { code: 'USD', name: 'Tasa dólar BCV', label: 'DÓLAR / BOLÍVAR', symbol: '$', description: 'Referencia cambiaria*', className: 'dollar' },
+  { code: 'EUR', name: 'Tasa euro', label: 'EURO / BOLÍVAR', symbol: '€', description: 'Oficial BCV', className: 'euro' },
+  { code: 'USD', name: 'Tasa dólar BCV', label: 'DÓLAR / BOLÍVAR', symbol: '$', description: 'Oficial BCV', className: 'dollar' },
   { code: 'USDT', name: 'Tasa USDT', label: 'TETHER / BOLÍVAR', symbol: '₮', description: 'Binance P2P', className: 'tether' },
 ]
 function Home() {
@@ -106,7 +113,7 @@ function Home() {
             <div className="card-top"><span className="currency-icon">{item.symbol}</span><span className="currency-pair">{item.code}<span> / VES</span></span><span className="card-number">0{currencies.indexOf(item) + 1}</span></div>
             <div className="card-title"><h3>{item.name}</h3><span>{item.label}</span></div>
             <div className="rate-value" aria-live="polite">{current.value ? <><span className="bs">Bs.</span> {format(current.value)}</> : loading ? <span className="skeleton" aria-label="Cargando tasa" /> : <span className="unavailable">No disponible</span>}</div>
-            <div className="per-unit">por 1 {item.code}<span>{item.description}</span></div>
+            <div className="per-unit">por 1 {item.code}<span>{item.code !== 'USDT' && current.value && !current.official ? 'Referencia internacional*' : item.description}</span></div>
             <div className="cross-field">
               <label htmlFor={`cross-${item.code}`}>Monto en {item.code}</label>
               <div className="cross-box"><input id={`cross-${item.code}`} type="text" inputMode="decimal" autoComplete="off" placeholder={current.value ? '0,00' : 'Sin tasa'} disabled={!current.value} value={crossValue(item.code)} onChange={event => setCross({ from: item.code, amount: event.target.value })} aria-describedby={`cross-note-${item.code}`} /><span>{item.code === 'USDT' ? '₮' : item.symbol}</span></div>
@@ -133,7 +140,7 @@ function Home() {
         </div>
         <div className="auto-update"><RefreshCw size={13} /><span>Consulta automática cada 10 minutos</span><span className="auto-note">Todos los valores se expresan en bolívares (VES)</span></div></section>
         <section className="converter bolivar-converter"><div className="converter-intro"><span className="mini-label"><ArrowDownUp size={15} /> CONVERSOR EN BOLÍVARES</span><h2>Haz tus cuentas.</h2><p>Escribe un monto en bolívares y las tarjetas de arriba muestran su equivalente. Si escribes en una tarjeta, aquí aparece el monto en bolívares.</p></div><div className="bolivar-field"><label htmlFor="cross-VES">Monto en bolívares</label><div className="amount-box"><span className="bolivar-prefix">Bs.</span><input id="cross-VES" type="text" inputMode="decimal" autoComplete="off" placeholder="0,00" value={bolivarValue} onChange={event => setCross({ from: 'VES', amount: event.target.value })} aria-describedby="cross-note-VES" /><span>VES</span></div><span className="cross-note" id="cross-note-VES" aria-live="polite">{cross.from === 'VES' ? crossAmount !== undefined ? 'Las tarjetas muestran el equivalente en cada moneda' : 'Ingresa un monto válido' : bolivars !== undefined ? `Equivale a ${cross.amount} ${cross.from === 'ZELLE' ? 'USD Zelle' : cross.from}` : 'Equivalente no disponible'}</span></div></section>
-        <section className="sources" id="fuentes"><div className="sources-heading"><span className="info-icon"><Info size={19} /></span><div><h2>Información clara, decisiones informadas.</h2><p>Conoce de dónde viene cada tasa.</p></div></div><div className="source-grid"><div><Globe2 size={18} /><h3>Euro y dólar</h3><p>*Las APIs proporcionadas ofrecen referencias internacionales. No son una consulta directa al BCV ni garantizan coincidir con su tasa oficial.</p><a href="https://www.bcv.org.ve/" target="_blank" rel="noreferrer">Consultar el BCV <ExternalLink size={12} /></a></div><div><Wallet size={18} /><h3>USDT en Binance P2P</h3><p>Referencia obtenida a través de la fuente P2P proporcionada. El precio puede variar según el anuncio, el monto y el método de pago.</p><a href="https://p2p.binance.com/" target="_blank" rel="noreferrer">Ver mercado P2P <ExternalLink size={12} /></a></div><div><ShieldCheck size={18} /><h3>Siempre con contexto</h3><p>La hora indica la última consulta exitosa, no la publicación de la tasa. Si una fuente falla, el último valor se conserva y se identifica.</p><span className="source-caption">Solo información de referencia <ArrowRight size={12} /></span></div></div><details><summary>Ver fuentes y fecha de publicación</summary><ul>{currencies.map(item => <li key={item.code}><strong>{item.code}:</strong> {rates[item.code].source || (item.code === 'USDT' ? 'Worker USDT Venezuela' : 'ExchangeRate-API / exchangerate.host')} · {rates[item.code].date ? `Publicación: ${rates[item.code].date}` : 'Fecha de publicación no disponible'}</li>)}</ul></details></section>
+        <section className="sources" id="fuentes"><div className="sources-heading"><span className="info-icon"><Info size={19} /></span><div><h2>Información clara, decisiones informadas.</h2><p>Conoce de dónde viene cada tasa.</p></div></div><div className="source-grid"><div><Globe2 size={18} /><h3>Dólar y euro BCV</h3><p>Ambas tasas se leen directamente de la página del BCV. Solo si el BCV no responde se muestra una referencia de APIs internacionales, marcada con *, que no garantiza coincidir con la tasa oficial.</p><a href="https://www.bcv.org.ve/" target="_blank" rel="noreferrer">Consultar el BCV <ExternalLink size={12} /></a></div><div><Wallet size={18} /><h3>USDT en Binance P2P</h3><p>Referencia obtenida a través de la fuente P2P proporcionada. El precio puede variar según el anuncio, el monto y el método de pago.</p><a href="https://p2p.binance.com/" target="_blank" rel="noreferrer">Ver mercado P2P <ExternalLink size={12} /></a></div><div><ShieldCheck size={18} /><h3>Siempre con contexto</h3><p>La hora indica la última consulta exitosa, no la publicación de la tasa. Si una fuente falla, el último valor se conserva y se identifica.</p><span className="source-caption">Solo información de referencia <ArrowRight size={12} /></span></div></div><details><summary>Ver fuentes y fecha de publicación</summary><ul>{currencies.map(item => <li key={item.code}><strong>{item.code}:</strong> {rates[item.code].source || (item.code === 'USDT' ? 'Worker USDT Venezuela' : 'Banco Central de Venezuela')} · {rates[item.code].date ? `${rates[item.code].official ? 'Fecha valor' : 'Publicación'}: ${rates[item.code].date}` : 'Fecha de publicación no disponible'}</li>)}</ul></details></section>
       </main><footer><a className="footer-brand" href="/">tasavenezuela<span>.</span></a><span>Desarrollado por E.C.</span><span className="footer-end"><Landmark size={13} /> Hecho para Venezuela</span></footer>
     </div>
   )
