@@ -6,7 +6,7 @@ import { NotFoundPage } from '@/components/error-pages'
 
 import '../styles.css'
 
-const siteName = 'Tasa Venezuela | Euro, dólar y USDT'
+const siteName = 'Tasa Venezuela | Euro, dólar y USDT | E.C.2026'
 const siteDescription = 'Consulta las tasas de euro, dólar y USDT en bolívares. Tres referencias cambiarias, actualización automática y un conversor en un solo lugar.'
 
 export const Route = createRootRoute({
